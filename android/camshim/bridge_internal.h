@@ -53,6 +53,8 @@ struct bridge {
     int slot_busy[TELE_SLOTS];
     uint32_t slot_w, slot_h;
     size_t slot_cap;
+    /* Stereo mode (bridge_stereo.c): dual "20", frames come from the ArcSoft interposer's ring. */
+    int stereo, stereo_lost;
 };
 
 /* Pops every result that is ready, in frame order, and sends it to the framework. */
@@ -72,5 +74,13 @@ void tele_on_frame(bridge_t *b, const void *data, size_t size, unsigned int inde
 /* Copier side: slot into the framework buffer (gralloc1), then free the slot. */
 int tele_copy_to(bridge_t *b, int slot, buffer_handle_t *framework, const camera3_stream_t *stream);
 void tele_release(bridge_t *b, int slot);
+
+/* Stereo mode. open: finds the interposer and forces both sensors on (set = HAL1 parameter
+ * setter); arm: starts W x H composition; copy_to: the pair whose wide sensor timestamp matches
+ * the window timestamp *ts into the framework buffer (-EAGAIN if it was lost). */
+int stereo_open(bridge_t *b, int (*set)(bridge_t *, const char *, const char *));
+int stereo_arm(bridge_t *b, uint32_t w, uint32_t h);
+int stereo_copy_to(bridge_t *b, buffer_handle_t *framework, const camera3_stream_t *stream, int64_t *ts);
+void stereo_close(bridge_t *b);
 
 #endif

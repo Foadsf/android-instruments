@@ -21,9 +21,17 @@ foreach ($abi in $targets.Keys) {
         "$repo/android/camshim/bridge.c" "$repo/android/camshim/bridge_meta.c" "$repo/android/camshim/bridge_hal1.c" `
         "$repo/android/camshim/bridge_pool.c" "$repo/android/camshim/bridge_gralloc1.c" `
         "$repo/android/camshim/bridge_window.c" "$repo/android/camshim/bridge_tele.c" `
+        "$repo/android/camshim/bridge_stereo.c" "-I$repo/core/stereo_pair/include" `
         "-I$repo/core/yuv_copy/include" "$repo/core/yuv_copy/yuv_copy.c" `
         "$repo/core/camera_bridge_queue/bridge_queue.c" "$repo/core/camera_params/camera_params.c" `
         -llog -ldl -lnativewindow
     if ($LASTEXITCODE) { throw "camera shim ($abi) failed" }
+    if ($abi -eq 'armeabi-v7a') {  # ArcSoft's library is 32-bit only; same SONAME as the original
+        & $cc @flags -shared -fPIC -fvisibility=hidden -marm '-Wl,-soname,libdualcam_optical_zoom.so' `
+            "-I$repo/core/stereo_pair/include" -o "$out/libdualcam_optical_zoom.so" `
+            "$repo/android/dcvoz_shim/dcvoz_forward.S" "$repo/android/dcvoz_shim/dcvoz_shim.c" `
+            "$repo/core/stereo_pair/stereo_pair.c" -llog -ldl
+        if ($LASTEXITCODE) { throw "dcvoz interposer failed" }
+    }
     Write-Output "built $abi"
 }

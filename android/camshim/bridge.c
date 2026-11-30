@@ -126,6 +126,7 @@ static int b_configure(const camera3_device_t *d, camera3_stream_configuration_t
     int rc = size_supported(b, s->width, s->height) ? hal1_set(b, "preview-size", size) : -EINVAL;
     if (rc == 0 && b->tele) rc = hal1_set(b, "preview-format", "yuv420sp"); /* NV21 callbacks */
     if (rc == 0 && b->tele) rc = tele_alloc(b, s->width, s->height);
+    if (rc == 0 && b->stereo) rc = stereo_arm(b, s->width, s->height);
     if (rc == 0) rc = b->hal1->ops->set_preview_window(b->hal1, b->tele ? NULL : &b->window.ops);
     if (rc == 0) {
         s->usage |= FRAMEWORK_USAGE;
@@ -212,6 +213,7 @@ static int b_close(hw_device_t *dev) {
     b->hal1->ops->release(b->hal1);
     b->hal1->common.close(&b->hal1->common);
     bridge_window_stop(b);
+    if (b->stereo) stereo_close(b);
     pool_destroy(b->pool);
     tele_free(b);
     LOGI("closing: copied %d, dropped %d, copy failed %d", b->stats[0], b->stats[1], b->stats[2]);
@@ -253,10 +255,12 @@ int bridge_open(camera_module_t *vendor, const hw_module_t *module, const camera
         return -ENODEV;
     }
     /* Default: the telephoto alone ("3"). "dual" opens Samsung's dual mode ("20") at 2x zoom,
-     * which falls back to a wide-camera crop for dim or close scenes. */
+     * which falls back to a wide-camera crop for dim or close scenes. "stereo" opens "20" with
+     * both sensors held on and delivers wide | tele side by side (bridge_stereo.c). */
     char mode[PROP_VALUE_MAX] = {0};
     __system_property_get(MODE_PROP, mode);
-    b->tele = strcmp(mode, "dual") != 0;
+    b->stereo = strcmp(mode, "stereo") == 0;
+    b->tele = !b->stereo && strcmp(mode, "dual") != 0;
     const char *id = b->tele ? "3" : "20";
     hw_device_t *dev = NULL;
     int rc = vendor->open_legacy(&vendor->common, id, HAL_CAMERA_DEVICE_API_VERSION_1_0, &dev);
@@ -270,7 +274,14 @@ int bridge_open(camera_module_t *vendor, const hw_module_t *module, const camera
     b->dev.common.module = (struct hw_module_t *)module;
     b->hal1 = (camera_device_t *)dev;
     bridge_hal1_set_callbacks(b->hal1, b, b->tele);
-    if (!b->tele) {
+    if (b->stereo && (rc = stereo_open(b, hal1_set)) != 0) {
+        b->hal1->ops->release(b->hal1);
+        b->hal1->common.close(&b->hal1->common);
+        bridge_window_stop(b);
+        pool_destroy(b->pool);
+        free(b);
+        return rc;
+    } else if (!b->tele && !b->stereo) {
         char zoom[PROP_VALUE_MAX] = {0};
         if (__system_property_get(ZOOM_PROP, zoom) <= 0) strcpy(zoom, "30");
         LOGI("zoom=%s: %d", zoom, hal1_set(b, "zoom", zoom));

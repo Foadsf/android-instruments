@@ -1,0 +1,90 @@
+{
+  "schema": "instruments.stereo_trial/1",
+  "created_utc": "20261130_134714",
+  "expect": {
+    "scale": [
+      1.84,
+      1.94
+    ],
+    "min_fps": 20.0,
+    "max_offset_us": 1000,
+    "min_half_std": 4.0,
+    "min_half_diff": 8.0
+  },
+  "trial": {
+    "label": "2:logical@1440x1080",
+    "kind": "CONTROL",
+    "configured": true,
+    "frames": [
+      224
+    ],
+    "duration_ms": 8001,
+    "capture_failures": 12,
+    "verdict": "WORKS",
+    "error": null
+  },
+  "probe_report": "probe_20261130_144658-4f10.json",
+  "size": [
+    1440,
+    1080
+  ],
+  "header": {
+    "version": 1,
+    "seq": 46,
+    "flags": 3,
+    "wide_ts": 3185233307375,
+    "tele_ts": 3185233325029,
+    "process_ts": 3185291089375,
+    "wide_w": 1440,
+    "wide_h": 1080,
+    "tele_w": 1440,
+    "tele_h": 1080,
+    "wide_x": 360,
+    "wide_y": 0,
+    "tele_x": 360,
+    "tele_y": 0,
+    "half_w": 720,
+    "half_h": 1080
+  },
+  "stats": {
+    "wide_mean": 121.1,
+    "wide_std": 66.8,
+    "tele_mean": 129.27,
+    "tele_std": 55.56,
+    "mean_abs_diff": 73.01
+  },
+  "scale": 1.88,
+  "scale_ncc": 0.9697097539901733,
+  "offset": {
+    "n": 12,
+    "series_us": [
+      -2221,
+      -1971,
+      -1972,
+      34,
+      18,
+      10,
+      -32,
+      70,
+      0,
+      -43,
+      7,
+      -59
+    ],
+    "min": -2221,
+    "max": 70,
+    "median": -16.0,
+    "settled_after_ms": 1002.1,
+    "max_abs_after_settle_us": 70,
+    "samples_after_settle": 9
+  },
+  "fps": 28.0,
+  "checks": {
+    "header_valid": true,
+    "halves_real": true,
+    "halves_distinct": true,
+    "scale_in_range": true,
+    "fps_ok": true,
+    "offset_within_1ms": false
+  }
+}

@@ -1,7 +1,7 @@
 # Unit: HAL1-to-HAL3 camera bridge (Note8 telephoto)
 
 - **Stage:** 1 (device capability), prerequisite for any telephoto use on the Note8
-- **Paths:** `android/hal1probe` (proof), `android/camshim` (the bridge will live here), `core/camera_params`, `core/camera_idmap`
+- **Paths:** `android/hal1probe` (proof), `android/camshim` (the bridge will live here), `core/camera_params`, `core/camera_idmap`; stereo mode: `android/dcvoz_shim`, `core/stereo_pair`, `tools/camshim/stereo_check.py`, `tools/camshim/stereo_trial.py`
 
 ## Why
 
@@ -143,7 +143,63 @@ Question from HoloScan Core (metric stereo from the two rear cameras): telephoto
 - With the property set, both cameras open and configure (1280x720 YUV each), but neither delivers a frame (0 fps for 6 s). Kernel log: `fimc_is_hardware_open ... chain create fail`, `fimc_is_ischain_init ... open fail`, and the vendor HAL3 `MCSC setupPipe fail, ret(-38)` for camera 0. The ISP firmware will not build a second independent chain; only the HAL1 dual path sets up the master/follower pair.
 - Opening the telephoto first fails with camera error 4. After the attempt every camera streamed 0 fps on its own until a reboot. After `adb reboot`, camera 0 ran at 30.0 fps and camera 2 at 30.3 fps again. No kernel panic.
 
-Conclusion: on this ROM, no framework-level setting gives two independent streams. The remaining route to synchronized wide + tele frames is dual mode `"20"`. There, `libdualpreview_interface.so` (24 KB, `CADCPluginPreview`) calls ArcSoft `ARC_DCVOZ_Process` in `libdualcam_optical_zoom.so` with both sensors' images. An interposer library that exports the `ARC_DCVOZ_*` symbols could copy the pair out and forward the call to the original. The function's signature is not yet recovered.
+Conclusion: on this ROM, no framework-level setting gives two independent streams. The remaining route to synchronized wide + tele frames is dual mode `"20"`. There, `libdualpreview_interface.so` (24 KB, `CADCPluginPreview`) calls ArcSoft `ARC_DCVOZ_Process` in `libdualcam_optical_zoom.so` with both sensors' images. An interposer library that exports the `ARC_DCVOZ_*` symbols could copy the pair out and forward the call to the original. Done: see "Stereo mode" below and `docs/re/note8-arcsoft-dcvoz.md`.
+
+## Stereo mode: wide | tele side by side on camera 2 (2026-11-30)
+
+`persist.instruments.camera.bridge_mode=stereo` makes framework camera 2 deliver, in each YUV frame, the wide image in the left half and the telephoto image in the right half. Both come from the same Samsung dual-mode (`"20"`) frame pair, and each frame carries both sensor timestamps. Static analysis: `docs/re/note8-arcsoft-dcvoz.md`.
+
+### How it works
+
+1. `persist.instruments.camera.plugin_dir` points at a directory holding the interposer `libdualcam_optical_zoom.so` (`android/dcvoz_shim`, built by `android/camshim/build.ps1`), the original ArcSoft library renamed `libdualcam_optical_zoom_arc.so`, and the two stock fusion plugins; `tools/camshim/stereo_trial.py install` sets this up from `stocklib` on the phone. The bridge preloads the interposer. Because it has the original's SONAME, the fusion plugin binds to it. The interposer forwards all 23 ArcSoft exports to the original (ARM tail calls through a table).
+2. At open the bridge sends Samsung's `USE_ZOOM_BTN` command (`send_command(0x734, 1, 0)`) and sets `zoom=301`. This puts the HAL in sync type 2, so both sensors stream and both feed ArcSoft. It also sets `preview-fps-range=30000,30000`, so auto-exposure cannot drop the rate in dim scenes.
+3. In each `ARC_DCVOZ_Process` call, the interposer checks the plugin's object layout. It then centre-crops both inputs to W/2 x H, composes them side by side into a ring slot (`core/stereo_pair`, host-tested), and calls the original. The ring has 8 slots, keyed by the wide sensor timestamp.
+4. HAL1 still renders its fused preview into the bridge's pool. That frame's window timestamp equals the wide sensor timestamp of its own Process call. The copier takes the ring slot whose key is within 2 ms of the window timestamp and copies it into the framework buffer. The fused image itself is discarded. If no pair matches, that request fails (`-EAGAIN`, counted as a capture failure), and the bridge never substitutes another pair.
+
+### Frame contract (consumer side, e.g. HoloScan)
+
+- **Format:** the stream size the app configures, W x H (W a multiple of 4, ≥ 64; H even). NV21 or whatever YUV layout the framework buffer has; `yuv420_copy` handles the plane layout.
+- **Left half** (columns 0..W/2−1): the wide camera's centre crop at native pixels (no scaling). **Right half:** the telephoto's centre crop. At 1440x1080 both sensors deliver 1440x1080, so each half is the central 720 x 1080 of its camera; the crop origin is (360, 0) in that camera's own frame. A source smaller than its half is centred on black (Y 0, VU 128).
+- **Header:** the first 64 bytes of luma row 0, so the left half's row 0 isn't image data. Reject a frame whose magic, version or check value does not match (table below); `tools/camshim/stereo_check.py` (`decode_header`) is a reference decoder.
+- **Shutter timestamp** (`SENSOR_TIMESTAMP` in the capture result): wide_ts. Camera 2 reports `timestampSource` REALTIME, which is consistent with this.
+- **Pair alignment:** use tele_ts − wide_ts from the header, frame by frame (see the timing results below). A consumer that needs exposure-synchronous pairs should drop frames with |tele_ts − wide_ts| above its own limit. The offset converges within about 1–3 s of stream start.
+- **Geometry:** tele/wide scale 1.88 on these crops. Calibrate both cameras' intrinsics and extrinsics on the halves as delivered: the crop is fixed for a given stream size, and the header states it.
+
+Header layout, little-endian:
+
+| Bytes | Field |
+|---|---|
+| 0 | magic `0x52545349` ("ISTR") |
+| 4 | version 1 |
+| 8 | seq (1, 2, … per composed pair; gaps mean pairs were dropped) |
+| 12 | flags: bit 0 wide fresh, bit 1 tele fresh (timestamp changed since the previous call) |
+| 16 | wide_ts, ns, `CLOCK_BOOTTIME` |
+| 24 | tele_ts, ns, `CLOCK_BOOTTIME` |
+| 32 | process_ts, ns, `CLOCK_BOOTTIME`, when the pair was composed |
+| 40–58 | u16 values: wide_w, wide_h, tele_w, tele_h, wide_x, wide_y, tele_x, tele_y (crop origins in each camera's frame), half_w, half_h |
+| 60 | FNV-1a 32 of bytes 0–59 |
+
+### Device results (2026-11-30, phone facing the A4 ChArUco target at about 0.5 m, indoor light)
+
+The test shim and interposer were bind-mounted for the runs, and afterwards the original persisted shim was mounted again. Targets were declared in `stereo_check.py` (`EXPECT`) before the runs: scale 1.84–1.94, ≥ 20 fps, |offset| ≤ 1 ms, both halves textured and different.
+
+| Run | Frames | Failed requests | Scale (NCC) | tele − wide offset |
+|---|---|---|---|---|
+| 3 s, first version (newest pair, window timestamp as shutter) | 46 | 14 | 1.88 (0.97) | +4.1 to +4.3 ms in the first 3 frames |
+| 4 s, FIFO pairs, fixed 30 fps | 101 (25.3 fps) | 16 | (not dumped) | −0.6 ms falling to −0.05 ms |
+| 5 s, pairs matched by timestamp | 134 (26.8 fps) | 13 (all in the first 0.3 s) | 1.88 (0.97) | +7.9 ms, falling ~2.5 ms/s, locked at −40 µs after 3.0 s |
+| **8 s, `stereo_trial.py run`** (`results/sm-n950f/stereo_20261130_134714.json`) | **224 (28.0 fps)** | 12 (first 0.3 s) | **1.88 (0.97)** | −2.2 ms, then **within 1 ms after 1.0 s, max 70 µs** over the 9 later samples |
+
+- The halves are real and distinct: wide and tele luma std are 66.8 and 55.6, and the mean absolute difference between halves is 73.
+- The strict target "all pairs within 1 ms" fails, because of the start-up transient. In steady state it is met with a large margin. The checker exits 1 for that reason, and the results file records the full offset series and the settle time.
+- With the first version, 14 of 60 requests failed. The fused output trails Process by up to ~8 frames (the window timestamp was 267 ms behind the newest pair), so taking the newest pair and dropping the rest left later frames with nothing. Matching by timestamp fixed this.
+- After the runs, in default mode with the stereo-capable shim and again with the original shim restored, cameras 0 and 2 delivered 90 and 86 frames in 3 s (WORKS). No restart beyond the provider restart was needed, and no wedge was seen.
+
+### Limits
+
+- The offset is sampled every 30th frame plus the dumped frame, not every frame. The header carries it for every frame.
+- Only one stream size (1440x1080) and one scene were tested. Samsung's lux and distance fallback did not drop the tele in this scene; the interposer's freshness flags would show it if it did.
+- The stereo shim is not the persisted one on the phone. To use stereo mode, mount `build/android-native/armeabi-v7a/camera.instruments_shim.so` (`note8_telephoto.py install`), run `stereo_trial.py install`, and set `bridge_mode=stereo` and `plugin_dir=/data/local/tmp/instruments/stereolib`.
 
 ## Thresholds
 

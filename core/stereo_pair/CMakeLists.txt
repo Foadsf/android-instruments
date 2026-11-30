@@ -1,0 +1,8 @@
+add_library(instruments_stereo_pair STATIC stereo_pair.c)
+target_include_directories(instruments_stereo_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+instruments_add_test(test_stereo_pair tests/test_stereo_pair.cpp)
+target_link_libraries(test_stereo_pair PRIVATE instruments_stereo_pair)
+
+instruments_add_negative_control(negative_control_stereo_pair tests/negative_control_stereo_pair.cpp)
+target_link_libraries(negative_control_stereo_pair PRIVATE instruments_stereo_pair)

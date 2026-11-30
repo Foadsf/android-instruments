@@ -52,8 +52,9 @@ static void copy_one(bridge_t *b, filled_t f) {
         return;
     }
     wait_fence(fence);
-    int rc = b->tele ? tele_copy_to(b, f.index, (buffer_handle_t *)target, stream)
-                     : pool_copy_to(b->pool, f.index, (buffer_handle_t *)target, stream);
+    int rc = b->tele     ? tele_copy_to(b, f.index, (buffer_handle_t *)target, stream)
+             : b->stereo ? stereo_copy_to(b, (buffer_handle_t *)target, stream, &f.ts)
+                         : pool_copy_to(b->pool, f.index, (buffer_handle_t *)target, stream);
     release_source(b, f.index);
     pthread_mutex_lock(&b->lock);
     if (rc == 0) bq_enqueue(&b->q, target, f.ts);
