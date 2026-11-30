@@ -117,6 +117,24 @@ The HAL1 `max-zoom` is 100, so an ordinary `zoom=` value always gives sync type 
 
 The first ~5 Process calls after `start_preview` still have tele type 0 (the tele is starting). The interposer rejects them by its layout check.
 
+## Stereo after the first session: the provider-wide fallback flag (2026-11-30)
+
+Symptom: stereo worked only in the first camera-2 session after a provider restart. Every later session logged `zoom=301 -22`, then `layout check failed (types 2/0)` on every Process call and `copied 0`. Restarting the provider fixed it until the next failure.
+
+**(device)** Probe sessions (one `start_preview` each) never triggered it: four in a row all delivered pairs. A HoloScan scan did. In one camera session the bridge started preview twice, because the app's `abortCaptures` made the bridge stop and restart HAL1 preview. The scan itself still delivered (174 frames), but the next session got -22. The HAL's `checkZoomLevel` logged `Invalid value (Min: 0, Max: 100, Value: 301)`, and there was no `setDelayedZoom False -> True` after `USE_ZOOM_BTN`.
+
+Static path (`libexynoscamera.so`, offsets as in the table above; the first PT_LOAD is at vaddr 0x4000, so runtime address = `dl_iterate_phdr` bias + offset):
+
+1. `checkDelayedZoomMode(301)` (0x9ef28) arms delayed zoom only if all of these hold: `getDelayedZoomMode()` (vt 0x104) is false, `getFallback()` (vt 0x11c) is false, `getDualCameraMode()` (vt 0x1c4) is true, and the command byte that `USE_ZOOM_BTN` sets is set. Otherwise `checkZoomLevel` (0x9ed20) range-checks 301 against max-zoom 100 and returns -22.
+2. `getFallback()` reads byte +0x228 of `ExynosCamera1DualParameters`. That object is one function-local static per provider process, at 0x162a38 (guard 0x16b778; getter at 0x99dc4, literal 0xc8c5e at 0x99e20). `ExynosCamera1Parameters` holds a pointer to it at +0x923c. Closing the camera does not reset it.
+3. `ExynosCamera1DualParameters::clearDualCameraInformation(int)` (0x98be4) runs on every `startPreview` (log `clearAllCameraInformation`). It sets fallback = 1 when the selected camera (+0x24c) is 2 and the stored zoom (+0x194) is greater than 300. It never clears fallback.
+4. The stored zoom is written by `setZoomLevel` (0x9f038). The arm path in `checkZoomLevel` calls `setZoomLevel(0)`, so the first `startPreview` after an arm sees zoom 0. About 1 s later, the delayed zoom stores 301. A second `startPreview` in the same session has no arm in between, sees 301, and sets fallback.
+5. `setFallback(int, bool)` (0x97f48) is the only setter that clears the flag (with log `[Fallback] fallback(1->0)`). It does nothing while byte +0x1a4 is set, and it will not clear while (byte +0x8d3b and stored zoom > 300) or while fallback is disabled (+0x248 == 0). Its only internal callers are the lux/distance logic in `setMasterFallbackCond` (after 30 non-fallback frames), which does not run while the HAL is stuck in sync type 1.
+
+So a single restart of preview inside one stereo session poisons every later session. Samsung's lux and distance fallback can set the same flag (`setMasterFallbackCond`, 3 frames in a row), so a dark scene could do the same.
+
+Fix (`android/camshim/bridge_dual_state.c`, logic in `core/exynos_dual`, host-tested against a model of steps 1–5): the bridge resolves the singleton from the HAL's exported `ExynosCamera1DualParameters::{get,set}{Zoom,Fallback}`. The bias comes from `dl_iterate_phdr`, and the instance offset is accepted only if `getFallback` sits at bias + 0x98002, the getter's literal is 0xc8c5e and the guard is set. The bridge then calls the HAL's own setters: stored zoom to 0 if it is above 300, then `setFallback(false)`. This runs before the zoom arm at open and before every `start_preview`. After a restart, the bridge puts the stored zoom back once preview runs. **(device)** With the fix, nine sessions ran on one provider process (PID 11653) with no restart. One session was deliberately poisoned with the test hook `debug.instruments.stereo.keep_restart_zoom=1`, and at the next open the HAL logged `fallback(1->0)`. Every armed session delivered pairs (results in `docs/units/camera-bridge.md`).
+
 ## Device measurements (stereo trial, 2026-11-30, `results/sm-n950f/stereo_20261130_134714.json`)
 
 | Measurement | Value |

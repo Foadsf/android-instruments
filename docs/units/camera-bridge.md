@@ -1,7 +1,7 @@
 # Unit: HAL1-to-HAL3 camera bridge (Note8 telephoto)
 
 - **Stage:** 1 (device capability), prerequisite for any telephoto use on the Note8
-- **Paths:** `android/hal1probe` (proof), `android/camshim` (the bridge will live here), `core/camera_params`, `core/camera_idmap`; stereo mode: `android/dcvoz_shim`, `core/stereo_pair`, `tools/camshim/stereo_check.py`, `tools/camshim/stereo_trial.py`
+- **Paths:** `android/hal1probe` (proof), `android/camshim` (the bridge will live here), `core/camera_params`, `core/camera_idmap`; stereo mode: `android/dcvoz_shim`, `core/stereo_pair`, `core/exynos_dual`, `tools/camshim/stereo_check.py`, `tools/camshim/stereo_trial.py`
 
 ## Why
 
@@ -195,9 +195,31 @@ The test shim and interposer were bind-mounted for the runs, and afterwards the 
 - With the first version, 14 of 60 requests failed. The fused output trails Process by up to ~8 frames (the window timestamp was 267 ms behind the newest pair), so taking the newest pair and dropping the rest left later frames with nothing. Matching by timestamp fixed this.
 - After the runs, in default mode with the stereo-capable shim and again with the original shim restored, cameras 0 and 2 delivered 90 and 86 frames in 3 s (WORKS). No restart beyond the provider restart was needed, and no wedge was seen.
 
+### Back-to-back sessions without a provider restart (2026-11-30)
+
+Before this fix, stereo worked only in the first session after `setprop ctl.restart vendor.camera-provider-2-5; setprop ctl.restart cameraserver`. After any session in which the bridge had restarted HAL1 preview (a client's `abortCaptures`, `flush` or reconfigure: the HoloScan scan does this), every later open logged `zoom=301 -22` and delivered no frames. `stereo_trial.py run` restarts the provider before every run, which hid this. Cause: Samsung's HAL keeps one dual-parameter object for the whole provider process, and a `startPreview` at the stored zoom 301 sets its fallback flag. While that flag is set the delayed-zoom arm is refused. RE: `docs/re/note8-arcsoft-dcvoz.md`, "Stereo after the first session".
+
+The bridge now clears that state with the HAL's own exported setters, before the zoom arm at open and around every `start_preview` (`bridge_dual_state.c`; logic and RE'd constants in `core/exynos_dual`, with host tests and a negative control). It logs `stereo: dual state ...` whenever it changes something. On another `libexynoscamera.so` build the bridge logs `build not the RE'd one`, leaves the HAL alone and behaves as before.
+
+Test hook: `setprop debug.instruments.stereo.keep_restart_zoom 1` (not persisted) skips the guard on restarts, so a session leaves the flag set the way the stock HAL does. The next open then shows the recovery.
+
+Device check (SM-N950F, 1440x1080, one provider restart to load the shim, then no restarts; provider PID 11653 throughout):
+
+| Session | Client | Preview starts | Zoom arm | Frames copied |
+|---|---|---|---|---|
+| before fix: scan 1, scan 2 | HoloScan scan, 3 s | 2, 2 | 0, **−22** | 174, **0** |
+| p1 (hook on) | HoloScan scan | 2 | 0 | 239; leaves fallback set |
+| q1 | HoloScan scan | 2 | 0 | 172; HAL logs `fallback(1->0)` at open |
+| q2 | HoloScan scan | 2 | 0 | 172 |
+| v1, v2, v3 | probe app, 3 s | 1 each | 0 | 75, 76, 76 |
+| w1 | HoloScan scan | 2 | 0 | 173 |
+
+An earlier run (g1–g3: three HoloScan scans after one restart, hook off) gave 173 frames each. In q2 both freshness flags were set on every logged pair, and tele − wide went from −2.1 ms to about −50 µs by frame 60, as in the first trial.
+
 ### Limits
 
 - The offset is sampled every 30th frame plus the dumped frame, not every frame. The header carries it for every frame.
+- A second `configure_streams` in one stereo session fails once the delayed zoom has landed. `hal1_set` resends the current parameters, which include `zoom=301`, and with no arm pending the HAL rejects them with -22. Seen with the probe app's follow-up 320x240 configuration: `configure 320x240 ... -22`, with the HAL logging `checkZoomLevel ... Invalid value (Min: 0, Max: 100, Value: 301)`. Not fixed here. The first configuration of each session, the one HoloScan uses, is unaffected.
 - Only one stream size (1440x1080) and one scene were tested. Samsung's lux and distance fallback did not drop the tele in this scene; the interposer's freshness flags would show it if it did.
 - The stereo shim is not the persisted one on the phone. To use stereo mode, mount `build/android-native/armeabi-v7a/camera.instruments_shim.so` (`note8_telephoto.py install`), run `stereo_trial.py install`, and set `bridge_mode=stereo` and `plugin_dir=/data/local/tmp/instruments/stereolib`.
 

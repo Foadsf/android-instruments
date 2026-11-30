@@ -154,7 +154,9 @@ static const camera_metadata_t *b_defaults(const camera3_device_t *d, int type) 
 static void *starter_main(void *arg) {
     bridge_t *b = arg;
     pthread_mutex_lock(&b->ctl);
+    int saved_zoom = b->stereo ? stereo_dual_before_start(b) : -1;
     int rc = b->hal1->ops->start_preview(b->hal1);
+    if (b->stereo && rc == 0) stereo_dual_after_start(b, saved_zoom);
     LOGI("start_preview: %d", rc);
     pthread_mutex_lock(&b->lock);
     b->previewing = rc == 0;

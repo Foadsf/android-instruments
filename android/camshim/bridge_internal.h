@@ -54,7 +54,7 @@ struct bridge {
     uint32_t slot_w, slot_h;
     size_t slot_cap;
     /* Stereo mode (bridge_stereo.c): dual "20", frames come from the ArcSoft interposer's ring. */
-    int stereo, stereo_lost;
+    int stereo, stereo_lost, stereo_starts;
 };
 
 /* Pops every result that is ready, in frame order, and sends it to the framework. */
@@ -82,5 +82,12 @@ int stereo_open(bridge_t *b, int (*set)(bridge_t *, const char *, const char *))
 int stereo_arm(bridge_t *b, uint32_t w, uint32_t h);
 int stereo_copy_to(bridge_t *b, buffer_handle_t *framework, const camera3_stream_t *stream, int64_t *ts);
 void stereo_close(bridge_t *b);
+/* Samsung's provider-wide dual-parameter singleton (bridge_dual_state.c). before_open: clears a
+ * fallback flag left by an earlier session, before the zoom arm. before_start / after_start wrap
+ * each HAL1 start_preview so a restart inside a session does not set it again; before_start's
+ * value goes to after_start. */
+void stereo_dual_before_open(bridge_t *b);
+int stereo_dual_before_start(bridge_t *b);
+void stereo_dual_after_start(bridge_t *b, int saved_zoom);
 
 #endif

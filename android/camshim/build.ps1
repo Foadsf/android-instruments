@@ -22,6 +22,8 @@ foreach ($abi in $targets.Keys) {
         "$repo/android/camshim/bridge_pool.c" "$repo/android/camshim/bridge_gralloc1.c" `
         "$repo/android/camshim/bridge_window.c" "$repo/android/camshim/bridge_tele.c" `
         "$repo/android/camshim/bridge_stereo.c" "-I$repo/core/stereo_pair/include" `
+        "$repo/android/camshim/bridge_dual_state.c" "-I$repo/core/exynos_dual/include" `
+        "$repo/core/exynos_dual/exynos_dual.c" `
         "-I$repo/core/yuv_copy/include" "$repo/core/yuv_copy/yuv_copy.c" `
         "$repo/core/camera_bridge_queue/bridge_queue.c" "$repo/core/camera_params/camera_params.c" `
         -llog -ldl -lnativewindow

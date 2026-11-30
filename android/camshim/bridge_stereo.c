@@ -44,6 +44,7 @@ int stereo_open(bridge_t *b, int (*set)(bridge_t *, const char *, const char *))
         LOGE("stereo: interposer not loaded (set persist.instruments.camera.plugin_dir to its directory)");
         return -ENODEV;
     }
+    stereo_dual_before_open(b); /* a fallback flag left by an earlier session blocks the arm below */
     int rc = b->hal1->ops->send_command(b->hal1, CMD_USE_ZOOM_BTN, 1, 0);
     int zr = set(b, "zoom", STEREO_ZOOM);
     int fr = set(b, "preview-fps-range", STEREO_FPS);

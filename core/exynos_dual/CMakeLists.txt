@@ -1,0 +1,8 @@
+add_library(instruments_exynos_dual STATIC exynos_dual.c)
+target_include_directories(instruments_exynos_dual PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+instruments_add_test(test_exynos_dual tests/test_exynos_dual.cpp)
+target_link_libraries(test_exynos_dual PRIVATE instruments_exynos_dual)
+
+instruments_add_negative_control(negative_control_exynos_dual tests/negative_control_exynos_dual.cpp)
+target_link_libraries(negative_control_exynos_dual PRIVATE instruments_exynos_dual)
