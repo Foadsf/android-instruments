@@ -31,6 +31,7 @@
 #define EXTRA_IDS_PROP "persist.instruments.camera.extra_ids"
 #define DEFAULT_EXTRA_IDS "3"
 #define BRIDGE_PROP "persist.instruments.camera.bridge"
+#define CONCURRENT_PROP "persist.instruments.camera.concurrent"
 #ifdef __LP64__
 #define VENDOR_FALLBACK_PATH "/system/lib64/hw/camera.vendor.universal8895.so"
 #else
@@ -149,7 +150,15 @@ static int shim_get_camera_info(int camera_id, camera_info_t *info) {
     int vendor_id = camera_idmap_to_vendor(&g_map, camera_id);
     if (vendor_id < 0) return -EINVAL;
     int rc = g_vendor->get_camera_info(vendor_id, info);
-    if (rc == 0 && bridged(vendor_id)) { /* the bridge drives both rear sensors */
+    char conc[PROP_VALUE_MAX] = {0};
+    if (rc == 0 && bridged(vendor_id) && __system_property_get(CONCURRENT_PROP, conc) > 0 && strcmp(conc, "1") == 0) {
+        /* Telephoto-only mode starts only the tele sensor (HAL1 "3"), so the framework may try it next to
+         * the wide camera (HAL3 "0"). Experimental: whether the ISP runs both pipelines is what this tests. */
+        info->resource_cost = 49; /* the camera service caps the open total at 100; the wide camera costs 51 */
+        info->conflicting_devices = NULL;
+        info->conflicting_devices_length = 0;
+        LOGI("camera %d: concurrent with the wide camera allowed (%s=1)", camera_id, CONCURRENT_PROP);
+    } else if (rc == 0 && bridged(vendor_id)) { /* the bridge drives both rear sensors */
         static char wide[] = "0";
         static char *conflicts[] = {wide};
         info->resource_cost = 100;
