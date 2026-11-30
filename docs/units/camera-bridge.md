@@ -135,6 +135,16 @@ Device results, phone close to a wall:
 
 Verified: after `adb reboot` (boot completed in about 32 s), with adb back to non-root, `/proc/mounts` showed the bind mount, the camera service listed 3 devices, and the probe app's camera 2 trial was WORKS with 232 frames in 8 s through `open_legacy("3")` (`probe_20261114_143841-bc75`).
 
+## Wide (HAL3) and telephoto (HAL1 bridge) at the same time: the ISP refuses (2026-11-30)
+
+Question from HoloScan Core (metric stereo from the two rear cameras): telephoto-only mode starts only the tele sensor, so can the framework run camera 0 (vendor HAL3) and camera 2 (bridge, HAL1 `"3"`) together?
+
+- The shim reports camera 2 with resource cost 100 and a conflict with camera 0, so the camera service rejects the second open ("Too many cameras already open"). `persist.instruments.camera.concurrent=1` (default off; without it the shim is unchanged) reports cost 49 and no conflict. The camera service caps the open total at 100 and camera 0 costs 51, so a cost of 50 is still rejected.
+- With the property set, both cameras open and configure (1280x720 YUV each), but neither delivers a frame (0 fps for 6 s). Kernel log: `fimc_is_hardware_open ... chain create fail`, `fimc_is_ischain_init ... open fail`, and the vendor HAL3 `MCSC setupPipe fail, ret(-38)` for camera 0. The ISP firmware will not build a second independent chain; only the HAL1 dual path sets up the master/follower pair.
+- Opening the telephoto first fails with camera error 4. After the attempt every camera streamed 0 fps on its own until a reboot. After `adb reboot`, camera 0 ran at 30.0 fps and camera 2 at 30.3 fps again. No kernel panic.
+
+Conclusion: on this ROM, no framework-level setting gives two independent streams. The remaining route to synchronized wide + tele frames is dual mode `"20"`. There, `libdualpreview_interface.so` (24 KB, `CADCPluginPreview`) calls ArcSoft `ARC_DCVOZ_Process` in `libdualcam_optical_zoom.so` with both sensors' images. An interposer library that exports the `ARC_DCVOZ_*` symbols could copy the pair out and forward the call to the original. The function's signature is not yet recovered.
+
 ## Thresholds
 
 As in `device-probe.md`: a trial WORKS at >= 10 frames per stream in 2 s.
